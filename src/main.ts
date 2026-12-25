@@ -1,4 +1,9 @@
 import "./style.css";
+import "./desk.css";
+import "./expenses.css";
+import { esc, header, icon } from "./ui";
+import { buildReport, monthOffset, validMonth } from "./finance";
+import { finances, ledger, overview, payroll, purchases, trends, type ExpenseTab, type Trend } from "./expenses";
 import * as store from "./store";
 import {
   amountOf, billNumber, billOf, cashCents, cashFlowNet, cashFlowReturned, cashTotals, cashoutAvailableOn, cashoutDate, cents, current, hours,
@@ -9,10 +14,6 @@ import {
 } from "./model";
 
 const root = document.querySelector<HTMLDivElement>("#app")!;
-const esc = (value: unknown) => String(value ?? "").replace(
-  /[&<>"']/g,
-  (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!,
-);
 type ConfirmDialogOptions = {
   title: string;
   message: string;
@@ -33,6 +34,11 @@ function confirmDialog({ title, message: dialogMessage, confirmLabel = "Confirm"
     };
     const onKeydown = (event: KeyboardEvent) => {
       if (event.key === "Escape") finish(false);
+      if (event.key === "Tab") {
+        event.preventDefault();
+        const actions = overlay.querySelectorAll<HTMLButtonElement>("button");
+        actions[document.activeElement === actions[0] ? 1 : 0].focus();
+      }
     };
     overlay.addEventListener("click", (event) => {
       const action = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-modal-action]")?.dataset.modalAction;
@@ -56,7 +62,6 @@ type EntryKind = "deliveries" | "tips" | "onlineTips";
 type ListKind = EntryKind | "cashDeliveries";
 type ProtectedView = "history" | "employees" | "expenses" | "inventory" | "schedule";
 type DeviceView = "cashout" | "store-cash";
-type ExpenseTab = "overview" | "sales" | "suppliers" | "operating" | "payroll" | "settings";
 
 let roster: Record<string, Employee> = {};
 let rates: Record<EmployeeRole, number> = { driver: 1300, cook: 1300, cashier: 1300 };
@@ -89,6 +94,8 @@ let dailySales: Record<string, DailySales> = {};
 let editingDailySalesDate = "";
 let expenseMonth = today().slice(0, 7);
 let expenseTab: ExpenseTab = "overview";
+let trend: Trend = "both";
+let supplierFilter = "";
 let monthlyRentCents = 0;
 const scheduleDays = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 const dayNames = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -366,30 +373,34 @@ function entrySection(kind: EntryKind, title: string, step: number) {
   const supportsFee = kind !== "deliveries";
   const editing = editingListEntry?.kind === kind;
   const amountLabel = kind === "tips" || kind === "onlineTips" ? "Tip amount" : "Amount";
-  return `<section class="card"><div class="row"><div class="section-head" style="margin:0"><span class="step">${step}</span><div><h2>${title}</h2><span class="subtle">${supportsFee ? "Bill number → Space → tip amount → Space → delivery fee → Enter. Delivery fee is optional." : "Bill number → Space → amount → Enter."}</span></div></div>${confirmed[kind] ? '<span class="pill">Done</span>' : ""}</div>${!confirmed[kind] ? `<form data-form="entry" data-kind="${kind}" class="entry-input ${supportsFee ? "multi-input" : "bill-input"}">${entryField(kind, "billNumber", "Bill number", "e.g. 1042")}${entryField(kind, "amount", amountLabel, "0.00", true)}${supportsFee ? entryField(kind, "deliveryFee", "Delivery fee", "0.00", true, false) : ""}<button class="primary" type="submit">${editing ? "Save changes" : "+ Add"}</button></form>` : ""}${list.length ? `<ol class="entry-list">${list.map(([id, entry], i) => { const fee = typeof entry === "number" ? 0 : entry.deliveryFeeCents || 0; return `<li><span class="subtle">${i + 1}. Bill ${esc(billOf(entry))}${supportsFee ? ` · Delivery fee ${money(fee)}` : ""}</span><span>${money(amountOf(entry))} ${!confirmed[kind] ? `<button data-action="edit-list-entry" data-kind="${kind}" data-id="${id}">Edit</button><button data-action="remove" data-kind="${kind}" data-id="${id}">×</button>` : ""}</span></li>`; }).join("")}</ol>` : '<p class="subtle">No entries yet.</p>'}<div class="row entry-footer"><span class="subtle">${list.length} entries · <strong>${money(total(draft[kind]))}</strong></span><button data-action="done" data-kind="${kind}">${confirmed[kind] ? "Edit entries" : "Done"}</button></div></section>`;
+  return `<section class="card"><div class="row"><div class="section-head" style="margin:0"><span class="step">${step}</span><div><h2>${title}</h2><span class="subtle">${supportsFee ? "Bill number → Space → tip amount → Space → delivery fee → Enter. Delivery fee is optional." : "Bill number → Space → amount → Enter."}</span></div></div>${confirmed[kind] ? '<span class="pill">Done</span>' : ""}</div>${!confirmed[kind] ? `<form data-form="entry" data-kind="${kind}" class="entry-input ${supportsFee ? "multi-input" : "bill-input"}">${entryField(kind, "billNumber", "Bill number", "e.g. 1042")}${entryField(kind, "amount", amountLabel, "0.00", true)}${supportsFee ? entryField(kind, "deliveryFee", "Delivery fee", "0.00", true, false) : ""}<button class="primary" type="submit">${editing ? "Save changes" : "+ Add"}</button></form>` : ""}${list.length ? `<ol class="entry-list">${list.map(([id, entry], i) => { const fee = typeof entry === "number" ? 0 : entry.deliveryFeeCents || 0; return `<li><span class="subtle">${i + 1}. Bill ${esc(billOf(entry))}${supportsFee ? ` · Delivery fee ${money(fee)}` : ""}</span><span>${money(amountOf(entry))} ${!confirmed[kind] ? `<button data-action="edit-list-entry" data-kind="${kind}" data-id="${id}">Edit</button><button aria-label="Remove entry ${i + 1}" data-action="remove" data-kind="${kind}" data-id="${id}">×</button>` : ""}</span></li>`; }).join("")}</ol>` : '<p class="subtle">No entries yet.</p>'}<div class="row entry-footer"><span class="subtle">${list.length} ${list.length === 1 ? "entry" : "entries"} · <strong>${money(total(draft[kind]))}</strong></span><button data-action="done" data-kind="${kind}">${confirmed[kind] ? "Edit entries" : "Done"}</button></div></section>`;
 }
 
 function cashSection() {
   const entries = Object.entries(draft.cashDeliveries), t = cashTotals(shift());
   const editing = editingListEntry?.kind === "cashDeliveries";
-  return `<section class="card"><div class="section-head"><span class="step">4</span><div><h2>Cash flow</h2><span class="subtle">Starting cash and cash-paid bills.</span></div></div><label for="startingCash">Starting cash taken</label><input id="startingCash" inputmode="decimal" data-draft="startingCash" value="${esc(draft.startingCash)}"><p class="subtle">Leave at $0.00 if no cash was taken. A bill can also appear in another section when a customer splits payment.</p><h3>Cash deliveries</h3>${!confirmed.cashDeliveries ? `<p class="subtle">Bill number → Space → bill total → Space → delivery fee → Enter.</p><form data-form="cash-delivery" data-kind="cashDeliveries" class="entry-input multi-input">${entryField("cashDeliveries", "billNumber", "Bill number", "e.g. 1042")}${entryField("cashDeliveries", "billTotal", "Bill total", "0.00", true)}${entryField("cashDeliveries", "deliveryFee", "Delivery fee", "0.00", true, false)}<button type="submit" class="primary">${editing ? "Save changes" : "+ Add"}</button></form>` : ""}${entries.length ? `<ol class="entry-list">${entries.map(([id, e]) => `<li><span>Bill ${esc(e.billNumber)} · Delivery fee ${money(e.deliveryFeeCents || 0)}</span><span>${money(e.billTotalCents)} ${!confirmed.cashDeliveries ? `<button data-action="edit-list-entry" data-kind="cashDeliveries" data-id="${id}">Edit</button><button data-action="remove" data-kind="cashDeliveries" data-id="${id}">×</button>` : ""}</span></li>`).join("")}</ol>` : '<p class="subtle">No cash deliveries entered.</p>'}<div class="entry-footer"><div class="row"><span class="subtle">${entries.length} cash bills · <strong>${money(t.billTotals)}</strong></span><button data-action="done" data-kind="cashDeliveries">${confirmed.cashDeliveries ? "Add / edit cash deliveries" : "Done"}</button></div></div></section>`;
+  return `<section class="card"><div class="section-head"><span class="step">4</span><div><h2>Cash flow</h2><span class="subtle">Starting cash and cash-paid bills.</span></div></div><label for="startingCash">Starting cash taken</label><input id="startingCash" inputmode="decimal" data-draft="startingCash" value="${esc(draft.startingCash)}"><p class="subtle">Leave at $0.00 if no cash was taken. A bill can also appear in another section when a customer splits payment.</p><h3>Cash deliveries</h3>${!confirmed.cashDeliveries ? `<p class="subtle">Bill number → Space → bill total → Space → delivery fee → Enter.</p><form data-form="cash-delivery" data-kind="cashDeliveries" class="entry-input multi-input">${entryField("cashDeliveries", "billNumber", "Bill number", "e.g. 1042")}${entryField("cashDeliveries", "billTotal", "Bill total", "0.00", true)}${entryField("cashDeliveries", "deliveryFee", "Delivery fee", "0.00", true, false)}<button type="submit" class="primary">${editing ? "Save changes" : "+ Add"}</button></form>` : ""}${entries.length ? `<ol class="entry-list">${entries.map(([id, e], i) => `<li><span>Bill ${esc(e.billNumber)} · Delivery fee ${money(e.deliveryFeeCents || 0)}</span><span>${money(e.billTotalCents)} ${!confirmed.cashDeliveries ? `<button data-action="edit-list-entry" data-kind="cashDeliveries" data-id="${id}">Edit</button><button aria-label="Remove entry ${i + 1}" data-action="remove" data-kind="cashDeliveries" data-id="${id}">×</button>` : ""}</span></li>`).join("")}</ol>` : '<p class="subtle">No cash deliveries entered.</p>'}<div class="entry-footer"><div class="row"><span class="subtle">${entries.length} cash bills · <strong>${money(t.billTotals)}</strong></span><button data-action="done" data-kind="cashDeliveries">${confirmed.cashDeliveries ? "Add / edit cash deliveries" : "Done"}</button></div></div></section>`;
 }
 
 function cashout() {
-  const s = shift(), t = totals(s), cash = cashTotals(s);
-  const valid = Number.isFinite(t.minutes) && t.minutes > 0 && t.minutes <= 1440;
-  const role = shiftRole(s);
-  const tabs = !editId ? `<div class="toolbar role-tabs">${(["driver", "cook", "cashier"] as EmployeeRole[]).map((item) => `<button data-action="cashout-role" data-role="${item}" class="${cashoutRole === item ? "active" : ""}">${roleName(item)}</button>`).join("")}</div>` : "";
+  const s = shift(), role = shiftRole(s);
+  const tabs = !editId ? `<div class="toolbar role-tabs" role="group" aria-label="Shift role">${(["driver", "cook", "cashier"] as EmployeeRole[]).map((item) => `<button data-action="cashout-role" data-role="${item}" aria-pressed="${cashoutRole === item}" class="${cashoutRole === item ? "active" : ""}">${roleName(item)}</button>`).join("")}</div>` : "";
   const employees = Object.entries(roster).filter(([id, employee]) =>
     (employee.active !== false && employeeHasRole(employee, role)) || id === draft.employeeId,
   );
-  const shiftCard = `<section class="card"><div class="section-head"><span class="step">1</span><div><h2>Your shift</h2><span class="subtle">Choose your name and shift times.</span></div></div><div class="fields"><div class="full"><label for="employee">${roleName(role)} name</label><select id="employee" data-draft="employeeId" ${editId ? "disabled" : ""}><option value="">Select your name</option>${employees.map(([id, employee]) => `<option value="${esc(id)}" ${draft.employeeId === id ? "selected" : ""}>${esc(employee.name)}</option>`).join("")}</select>${!employees.length ? `<p class="subtle">An admin needs to add a ${role} employee first.</p>` : ""}</div><div><label for="start">Start time</label><input id="start" type="time" data-draft="start" value="${esc(draft.start)}"></div><div><label for="end">End time</label><input id="end" type="time" data-draft="end" value="${esc(draft.end)}"></div></div><p class="subtle">Shift date: ${esc(draft.startDate)}<br>Fill this in at the end of your shift.</p><details class="date-options"><summary>Change date</summary><div><label for="startDate">Shift date</label><input id="startDate" type="date" data-draft="startDate" value="${esc(draft.startDate)}"></div></details></section>`;
+  const shiftCard = `<section class="card"><div class="section-head"><span class="step">1</span><div><h2>Your shift</h2><span class="subtle">Choose your name and shift times.</span></div></div><div class="fields shift-fields"><div class="full"><label for="employee">${roleName(role)} name</label><select id="employee" data-draft="employeeId" ${editId ? "disabled" : ""}><option value="">Select your name</option>${employees.map(([id, employee]) => `<option value="${esc(id)}" ${draft.employeeId === id ? "selected" : ""}>${esc(employee.name)}</option>`).join("")}</select>${!employees.length ? `<p class="subtle">An admin needs to add a ${role} employee first.</p>` : ""}</div><div><label for="start">Start time</label><input id="start" type="time" data-draft="start" value="${esc(draft.start)}"></div><div><label for="end">End time</label><input id="end" type="time" data-draft="end" value="${esc(draft.end)}"></div></div><p class="subtle">Shift date: ${esc(draft.startDate)}<br>Fill this in at the end of your shift.</p><details class="date-options"><summary>Change date</summary><div><label for="startDate">Shift date</label><input id="startDate" type="date" data-draft="startDate" value="${esc(draft.startDate)}"></div></details></section>`;
   const driverSections = role === "driver" ? `${entrySection("tips", "Tips", 2)}${entrySection("onlineTips", "Tips Online", 3)}${cashSection()}` : "";
   const correction = editId ? `<section class="card"><label for="reason">Reason for correction</label><input id="reason" data-reason value="${esc(reason)}" maxlength="500" placeholder="Explain what changed and why"><p class="subtle">The original shift and every correction are retained.</p></section>` : "";
+  return `<div class="shift-heading">${tabs}<div class="intro"><div><div class="eyebrow">${roleName(role)} cash-out</div><h1>${editId ? "Correct this shift" : "Let’s wrap up your shift."}</h1><span class="subtle">${role === "driver" ? "Enter each bill once with its tip and delivery fee." : "Enter your start and end time."}</span></div><span class="pill rate">${icon("clock")}${money(s.rateCents)} / hour</span></div></div><div class="layout"><div>${shiftCard}${driverSections}${correction}</div>${shiftSummary(s)}</div>`;
+}
+
+function shiftSummary(s: Shift) {
+  const t = totals(s), cash = cashTotals(s), role = shiftRole(s);
+  const valid = Number.isFinite(t.minutes) && t.minutes > 0 && t.minutes <= 1440;
   const driverSummary = role === "driver" ? `<div class="summary-line"><span class="subtle">Delivery fees</span><strong>${money(t.deliveries)}</strong></div><div class="summary-line"><span class="subtle">Tips</span><strong>${money(t.tips + t.cashTips)}</strong></div><div class="summary-line"><span class="subtle">Tips Online</span><strong>${money(t.onlineTips)}</strong></div>` : "";
   const cashSummary = role === "driver" ? `<div class="summary-line"><span class="subtle">Starting cash</span><strong>${Number.isFinite(s.startingCashCents) ? money(cash.startingCash) : "—"}</strong></div><div class="summary-line"><span class="subtle">Cash bill totals</span><strong>${money(cash.billTotals)}</strong></div><div class="grand"><span>Cash owed to store</span><strong>${Number.isFinite(s.startingCashCents) ? money(cash.owed) : "—"}</strong></div><p class="subtle">Starting cash plus cash bill totals. Earnings are paid separately.</p>` : "";
   const displayedTotal = role === "driver" ? (valid ? t.wages : 0) + t.deliveries + t.tips + t.onlineTips + t.cashTips : valid ? t.wages : 0;
-  return `${tabs}<div class="intro"><div><div class="eyebrow">${roleName(role)} cash-out</div><h1>${editId ? "Correct this shift" : "Let’s wrap up your shift."}</h1><span class="subtle">${role === "driver" ? "Enter each bill once with its tip and delivery fee." : "Enter your start and end time."}</span></div><span class="pill">${money(s.rateCents)} / hour</span></div><div class="layout"><div>${shiftCard}${driverSections}${correction}</div><aside class="card summary"><div class="eyebrow">Ready when you are</div><h2 style="margin-top:9px">Shift summary</h2><div class="summary-line"><span class="subtle">Employee</span><strong>${esc(s.employeeName || "Not selected")}</strong></div><div class="summary-line"><span class="subtle">Role</span><strong>${roleName(role)}</strong></div><div class="summary-line"><span class="subtle">Time worked</span><strong>${valid ? hours(t.minutes) : "—"}</strong></div><div class="summary-line"><span class="subtle">Hourly pay</span><strong>${valid ? money(t.wages) : "—"}</strong></div>${driverSummary}<div class="grand"><span>Total pay</span><strong>${money(displayedTotal)}</strong></div>${cashSummary}<button class="red wide" data-action="save">${busy ? "Saving…" : editId ? "Save correction" : submittedDraftId ? "Update cash-out" : "Save cash-out"}</button><p class="print-note">${store.demo ? "Demo records stay in memory only." : "Your cash-out will be saved in the system."}<br>Receipts can be printed from History.</p>${editId ? '<button class="wide" data-action="cancel-edit">Cancel correction</button>' : ""}</aside></div>`;
+  return `<aside class="card summary"><h2>${icon("receipt")}Shift summary</h2><div class="summary-line"><span class="subtle">Employee</span><strong>${esc(s.employeeName || "Not selected")}</strong></div><div class="summary-line"><span class="subtle">Role</span><strong>${roleName(role)}</strong></div><div class="summary-line"><span class="subtle">Time worked</span><strong>${valid ? hours(t.minutes) : "—"}</strong></div><div class="summary-line"><span class="subtle">Hourly pay</span><strong>${valid ? money(t.wages) : "—"}</strong></div>${driverSummary}<div class="grand"><span>Total pay</span><strong>${money(displayedTotal)}</strong></div>${cashSummary}<button class="red wide" data-action="save">${busy ? "Saving…" : editId ? "Save correction" : submittedDraftId ? "Update cash-out" : "Save cash-out"}</button><p class="print-note">${store.demo ? "Demo records stay in memory only." : "Your cash-out will be saved in the system."}<br>Receipts can be printed from History.</p>${editId ? '<button class="wide" data-action="cancel-edit">Cancel correction</button>' : ""}</aside>`;
 }
 
 function loginView() {
@@ -419,9 +430,9 @@ function storeCashView() {
   const flowRows = dayFlows.map((entry) => {
     const returned = cashFlowReturned(entry), remaining = cashFlowNet(entry);
     const returnForm = returningCashFlowId === entry.id ? `<tr class="cash-return-row"><td colspan="5"><form data-form="cash-flow-return" data-id="${entry.id}" class="cash-return-form"><div><label for="cash-return-${entry.id}">Amount being put back</label><input id="cash-return-${entry.id}" name="amount" inputmode="decimal" value="${(remaining / 100).toFixed(2)}" required autofocus></div><button class="primary" type="submit">Save return</button><button type="button" data-action="cancel-cash-return">Cancel</button></form></td></tr>` : "";
-    return `<tr><td>${time(entry.createdAt)}</td><td><strong>${esc(entry.employeeName)}</strong></td><td>${money(entry.amountCents)}</td><td>${returned ? `${money(returned)}<br><span class="subtle">${Object.keys(entry.returns || {}).length} return${Object.keys(entry.returns || {}).length === 1 ? "" : "s"}</span>` : "—"}</td><td><strong>${money(remaining)}</strong>${remaining ? ` <button data-action="cash-flow-return" data-id="${entry.id}">Put back</button>` : ' <span class="review-check" aria-label="Fully returned">✓</span>'}</td></tr>${returnForm}`;
+    return `<tr><td>${time(entry.createdAt)}</td><td><strong>${esc(entry.employeeName)}</strong></td><td>${money(entry.amountCents)}</td><td>${returned ? `${money(returned)}<br><span class="subtle">${Object.keys(entry.returns || {}).length} return${Object.keys(entry.returns || {}).length === 1 ? "" : "s"}</span>` : "—"}</td><td><strong>${money(remaining)}</strong>${remaining ? ` <button data-action="cash-flow-return" data-id="${entry.id}">Put back</button>` : ' <span class="review-check" role="img" aria-label="Fully returned">✓</span>'}</td></tr>${returnForm}`;
   }).join("");
-  return `<div class="intro"><div><div class="eyebrow">Cashier desk</div><h1>Store cash</h1><span class="subtle">Track payments received and cash given to drivers.</span></div><span class="pill">${esc(day)}</span></div><section class="card register-overview"><h2>Register cash</h2><div class="register-totals"><div><span class="subtle">Opening cash in register</span><strong>${money(openingCash)}</strong></div><div><span class="subtle">Cash received today</span><strong>${money(totalReceived)}</strong></div><div><span class="subtle">Cash taken by drivers</span><strong>− ${money(totalCashFlowTaken)}</strong></div><div><span class="subtle">Cash put back</span><strong>+ ${money(totalCashReturned)}</strong></div><div class="expected"><span>Expected cash in register</span><strong>${money(expectedCash)}</strong></div></div><p class="subtle">Expected cash = opening cash + cash received − cash taken + cash put back. Every withdrawal and return stays in the history.</p><details><summary>${registerCash[day] ? "Edit opening cash" : "Set opening cash"} (admin)</summary><form data-form="register-cash"><label for="register-opening-cash">Opening cash for today</label><input id="register-opening-cash" name="amount" inputmode="decimal" value="${(openingCash / 100).toFixed(2)}" autocomplete="off" required><label for="register-pin">Admin PIN</label><input id="register-pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" autocomplete="off" placeholder="Enter 4-digit PIN" required><button class="primary wide" type="submit">Save opening cash</button></form></details></section><div class="split"><section class="card">${form}</section><section class="card"><h2>Cash flow to driver</h2><p class="subtle">Record cash taken from the register at the start of a driver’s shift.</p><form data-form="cash-flow"><label for="cash-flow-driver">Driver name</label><select id="cash-flow-driver" name="employeeId" required><option value="">Select driver</option>${drivers.map(([id, employee]) => `<option value="${esc(id)}">${esc(employee.name)}</option>`).join("")}</select><label for="cash-flow-amount">Amount taken</label><input id="cash-flow-amount" name="amount" inputmode="decimal" placeholder="0.00" autocomplete="off" required><button class="primary wide" type="submit">Save driver cash flow</button></form></section></div><section class="card table-wrap"><h2>Today’s driver cash flow</h2><p class="subtle">Taken ${money(totalCashFlowTaken)} · Put back ${money(totalCashReturned)} · Still with drivers ${money(totalCashFlow)}</p>${dayFlows.length ? `<table><thead><tr><th>Time</th><th>Driver</th><th>Taken</th><th>Put back</th><th>Remaining</th></tr></thead><tbody>${flowRows}</tbody></table>` : '<div class="empty">No cash has been given to drivers today.</div>'}</section><section class="card table-wrap"><h2>Today’s cash received</h2>${entries.length ? `<table><thead><tr><th>Time</th><th>Bill number</th><th>Amount received</th><th></th></tr></thead><tbody>${entries.map((entry) => `<tr><td>${time(entry.createdAt)}</td><td><strong>${esc(entry.billNumber || "Not recorded")}</strong></td><td>${money(storeCashAmount(entry))}${entry.corrections ? ' <span class="subtle">Corrected</span>' : ""}</td><td><button data-action="edit-store-cash" data-id="${entry.id}">Edit amount</button></td></tr>`).join("")}</tbody></table>` : '<div class="empty">No in-store cash has been entered today.</div>'}</section>`;
+  return `<div class="intro"><div><div class="eyebrow">Cashier desk</div><h1>Store cash</h1><span class="subtle">Track payments received and cash given to drivers.</span></div><span class="pill">${esc(day)}</span></div><section class="card register-overview"><h2>Register cash</h2><div class="register-totals"><div><span class="subtle">Opening cash in register</span><strong>${money(openingCash)}</strong></div><div><span class="subtle">Cash received today</span><strong>${money(totalReceived)}</strong></div><div><span class="subtle">Cash taken by drivers</span><strong>− ${money(totalCashFlowTaken)}</strong></div><div><span class="subtle">Cash put back</span><strong>+ ${money(totalCashReturned)}</strong></div><div class="expected"><span>Expected cash in register</span><strong>${money(expectedCash)}</strong></div></div><p class="subtle">Expected cash = opening cash + cash received − cash taken + cash put back. Every withdrawal and return stays in the history.</p><details><summary>${registerCash[day] ? "Edit opening cash" : "Set opening cash"} (admin)</summary><form data-form="register-cash"><label for="register-opening-cash">Opening cash for today</label><input id="register-opening-cash" name="amount" inputmode="decimal" value="${(openingCash / 100).toFixed(2)}" autocomplete="off" required><label for="register-pin">Admin PIN</label><input id="register-pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" autocomplete="off" placeholder="Enter 4-digit PIN" required><button class="primary wide" type="submit">Save opening cash</button></form></details></section><div class="split"><section class="card">${form}</section><section class="card"><h2>Cash flow to driver</h2><p class="subtle">Record cash taken from the register at the start of a driver’s shift.</p><form data-form="cash-flow"><label for="cash-flow-driver">Driver name</label><select id="cash-flow-driver" name="employeeId" required><option value="">Select driver</option>${drivers.map(([id, employee]) => `<option value="${esc(id)}">${esc(employee.name)}</option>`).join("")}</select><label for="cash-flow-amount">Amount taken</label><input id="cash-flow-amount" name="amount" inputmode="decimal" placeholder="0.00" autocomplete="off" required><button class="primary wide" type="submit">Save driver cash flow</button></form></section></div><section class="card table-wrap"><h2>Today’s driver cash flow</h2><p class="subtle">Taken ${money(totalCashFlowTaken)} · Put back ${money(totalCashReturned)} · Still with drivers ${money(totalCashFlow)}</p>${dayFlows.length ? `<table><thead><tr><th>Time</th><th>Driver</th><th>Taken</th><th>Put back</th><th>Remaining</th></tr></thead><tbody>${flowRows}</tbody></table>` : '<div class="empty">No cash has been given to drivers today.</div>'}</section><section class="card table-wrap"><h2>Today’s cash received</h2>${entries.length ? `<table><thead><tr><th>Time</th><th>Bill number</th><th>Amount received</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${entries.map((entry) => `<tr><td>${time(entry.createdAt)}</td><td><strong>${esc(entry.billNumber || "Not recorded")}</strong></td><td>${money(storeCashAmount(entry))}${entry.corrections ? ' <span class="subtle">Corrected</span>' : ""}</td><td><button data-action="edit-store-cash" data-id="${entry.id}">Edit amount</button></td></tr>`).join("")}</tbody></table>` : '<div class="empty">No in-store cash has been entered today.</div>'}</section>`;
 }
 
 function reviewState(id: string): "not_reviewed" | ReviewStatus {
@@ -464,8 +475,8 @@ function historyView() {
   const pendingStaff = [...pendingByEmployee.values()].sort((a, b) => a.name.localeCompare(b.name));
   const totalPending = pendingStaff.reduce((sum, employee) => sum + employee.amount, 0);
   const pendingSummary = `<aside class="card pending-summary"><div class="pending-summary-head"><div><div class="eyebrow">Payroll</div><h2>Pending pay</h2></div><strong>${money(totalPending)}</strong></div><p class="subtle">Not Reviewed shifts count in full as soon as they are saved. Partial payments are deducted from Under Review shifts.</p><div class="pending-staff-list">${pendingStaff.map((employee) => `<div class="pending-staff"><div><strong>${esc(employee.name)}</strong><span>${employee.shifts ? `${employee.shifts} pending shift${employee.shifts === 1 ? "" : "s"}` : "No shifts pending"}</span></div><strong class="${employee.amount ? "pending-pay" : ""}">${money(employee.amount)}</strong></div>`).join("") || '<div class="empty">No employees found.</div>'}</div></aside>`;
-  const shiftHistory = `<section class="card table-wrap"><p class="subtle">${records.length} loaded · ${filtered.length} matching shifts.</p>${filtered.length ? `<table class="history-shifts-table"><thead><tr><th>Employee / date</th><th>Review status</th><th>Pending pay</th><th>Driver cash</th><th>Hours</th><th>Total pay</th><th>Cash owed</th><th class="history-action-column">Open</th></tr></thead><tbody>${filtered.map((r) => { const s = current(r), t = totals(s), status = reviewState(r.id), pending = pendingPay(r.id, t.total); return `<tr><td><strong>${esc(s.employeeName)}</strong><br><span class="subtle">${roleName(shiftRole(s))} · ${date(s.start)}${r.corrections ? " · Corrected" : ""}</span></td><td>${reviewBadge(r.id)}</td><td>${status !== "reviewed" ? `<strong class="pending-pay">${money(pending || 0)}</strong>` : "—"}</td><td>${cashFlowBadge(s)}</td><td>${hours(t.minutes)}</td><td class="history-money-column"><strong>${money(t.total)}</strong></td><td class="history-money-column">${shiftRole(s) === "driver" ? money(cashTotals(s).owed) : "—"}</td><td class="history-action-column"><div class="history-actions"><button data-action="detail" data-id="${r.id}">View</button>${status === "reviewed" ? '<span class="review-check" aria-label="Reviewed">✓</span>' : ""}</div></td></tr>`; }).join("")}</tbody></table>` : '<div class="empty">No cash-outs found.</div>'}</section>`;
-  return `<div class="intro"><div><div class="eyebrow">Management</div><h1>Cash-out history</h1><span class="subtle">Review, correct, reprint, or delete saved shifts.</span></div><button data-action="load-all">Refresh history</button></div><div class="toolbar"><select id="filter-employee"><option value="">All employees</option>${Object.entries(roster).map(([id, e]) => `<option value="${esc(id)}" ${filterEmployee === id ? "selected" : ""}>${esc(e.name)}</option>`).join("")}</select><input id="filter-date" type="date" value="${filterDate}"><button data-action="clear-filters">Clear filters</button></div><div class="history-layout"><div class="history-main">${shiftHistory}${flowHistory}</div>${pendingSummary}</div>`;
+  const shiftHistory = `<section class="card table-wrap"><p class="subtle">${records.length} loaded · ${filtered.length} matching shifts.</p>${filtered.length ? `<table class="history-shifts-table"><thead><tr><th>Employee / date</th><th>Review status</th><th>Pending pay</th><th>Driver cash</th><th>Hours</th><th>Total pay</th><th>Cash owed</th><th class="history-action-column">Open</th></tr></thead><tbody>${filtered.map((r) => { const s = current(r), t = totals(s), status = reviewState(r.id), pending = pendingPay(r.id, t.total); return `<tr><td><strong>${esc(s.employeeName)}</strong><br><span class="subtle">${roleName(shiftRole(s))} · ${date(s.start)}${r.corrections ? " · Corrected" : ""}</span></td><td>${reviewBadge(r.id)}</td><td>${status !== "reviewed" ? `<strong class="pending-pay">${money(pending || 0)}</strong>` : "—"}</td><td>${cashFlowBadge(s)}</td><td>${hours(t.minutes)}</td><td class="history-money-column"><strong>${money(t.total)}</strong></td><td class="history-money-column">${shiftRole(s) === "driver" ? money(cashTotals(s).owed) : "—"}</td><td class="history-action-column"><div class="history-actions"><button data-action="detail" data-id="${r.id}">View</button>${status === "reviewed" ? '<span class="review-check" role="img" aria-label="Reviewed">✓</span>' : ""}</div></td></tr>`; }).join("")}</tbody></table>` : '<div class="empty">No cash-outs found.</div>'}</section>`;
+  return `<div class="intro"><div><div class="eyebrow">Management</div><h1>Cash-out history</h1><span class="subtle">Review, correct, reprint, or delete saved shifts.</span></div><button data-action="load-all">Refresh history</button></div><div class="toolbar"><select id="filter-employee" aria-label="Filter by employee"><option value="">All employees</option>${Object.entries(roster).map(([id, e]) => `<option value="${esc(id)}" ${filterEmployee === id ? "selected" : ""}>${esc(e.name)}</option>`).join("")}</select><input id="filter-date" aria-label="Filter by date" type="date" value="${filterDate}"><button data-action="clear-filters">Clear filters</button></div><div class="history-layout"><div class="history-main">${shiftHistory}${flowHistory}</div>${pendingSummary}</div>`;
 }
 
 function employeeView() {
@@ -475,24 +486,31 @@ function employeeView() {
       return `<form data-form="employee-edit" data-id="${id}" class="employee"><div style="flex:1"><label for="edit-name-${id}">Employee name</label><input id="edit-name-${id}" name="name" value="${esc(employee.name)}" maxlength="80" required><label for="edit-phone-${id}">Phone number</label><input id="edit-phone-${id}" name="phone" type="tel" value="${esc(employee.phone || "")}" placeholder="Phone number" maxlength="30" required>${positionChoices(employee)}</div><div><button class="primary" type="submit">Save</button><button type="button" data-action="cancel-employee-edit">Cancel</button></div></form>`;
     return `<div class="employee"><div class="row"><span class="avatar">${esc(employee.name[0])}</span><div><strong>${esc(employee.name)}</strong><br><span class="subtle">${esc(employeeRoleNames(employee))} · ${esc(employee.phone || "No phone number")}</span></div></div><div class="row"><button data-action="edit-employee" data-id="${id}">Edit</button><button data-action="delete-employee" data-id="${id}">Delete</button></div></div>`;
   }).join("");
-  return `<div class="intro"><div><div class="eyebrow">Management</div><h1>Employees & pay</h1><span class="subtle">Assign one or more positions to each employee.</span></div></div><div class="split"><section class="card"><h2>Employees</h2>${employeeRows || '<p class="subtle">No employees yet.</p>'}<form data-form="employee" style="margin-top:24px"><label for="name">Add employee</label><div class="fields"><div><input id="name" name="name" placeholder="Full name" maxlength="80" required></div><div><input id="phone" name="phone" type="tel" placeholder="Phone number" maxlength="30" required></div><div class="full">${positionChoices()}</div></div><button class="primary" type="submit">Add employee</button></form><p class="subtle">An employee can appear in multiple cash-out positions. Their shift uses the hourly rate for the position they cash out under.</p><p class="subtle">Deleting removes the employee from the cash-out list. Saved shift history remains.</p></section><section class="card"><h2>Store computer</h2><p class="subtle">Authorize this computer once so employees can use it without signing in.</p><button data-action="authorize-device">Authorize this store computer</button><hr style="border:0;border-top:1px solid var(--line);margin:24px 0"><h2>Hourly pay rates</h2><p class="subtle">Set one rate for each position. The selected cash-out position determines the rate.</p><form data-form="rates"><label for="driver-rate">Driver</label><input id="driver-rate" name="driver" inputmode="decimal" value="${(rates.driver / 100).toFixed(2)}" required><label for="cook-rate">Cook</label><input id="cook-rate" name="cook" inputmode="decimal" value="${(rates.cook / 100).toFixed(2)}" required><label for="cashier-rate">Cashier</label><input id="cashier-rate" name="cashier" inputmode="decimal" value="${(rates.cashier / 100).toFixed(2)}" required><button type="submit" class="primary wide">Save hourly rates</button></form></section></div>`;
+  return `<div class="intro"><div><div class="eyebrow">Management</div><h1>Employees & pay</h1><span class="subtle">Assign one or more positions to each employee.</span></div></div><div class="split"><section class="card"><h2>Employees</h2>${employeeRows || '<p class="subtle">No employees yet.</p>'}<form data-form="employee" style="margin-top:24px"><label for="name">Add employee</label><div class="fields"><div><input id="name" name="name" placeholder="Full name" maxlength="80" required></div><div><input id="phone" name="phone" aria-label="Phone number" type="tel" placeholder="Phone number" maxlength="30" required></div><div class="full">${positionChoices()}</div></div><button class="primary" type="submit">Add employee</button></form><p class="subtle">An employee can appear in multiple cash-out positions. Their shift uses the hourly rate for the position they cash out under.</p><p class="subtle">Deleting removes the employee from the cash-out list. Saved shift history remains.</p></section><section class="card"><h2>Store computer</h2><p class="subtle">Authorize this computer once so employees can use it without signing in.</p><button data-action="authorize-device">Authorize this store computer</button><hr style="border:0;border-top:1px solid var(--line);margin:24px 0"><h2>Hourly pay rates</h2><p class="subtle">Set one rate for each position. The selected cash-out position determines the rate.</p><form data-form="rates"><label for="driver-rate">Driver</label><input id="driver-rate" name="driver" inputmode="decimal" value="${(rates.driver / 100).toFixed(2)}" required><label for="cook-rate">Cook</label><input id="cook-rate" name="cook" inputmode="decimal" value="${(rates.cook / 100).toFixed(2)}" required><label for="cashier-rate">Cashier</label><input id="cashier-rate" name="cashier" inputmode="decimal" value="${(rates.cashier / 100).toFixed(2)}" required><button type="submit" class="primary wide">Save hourly rates</button></form></section></div>`;
 }
 
 function dailySalesView() {
   const monthStoreCash = storeCashEntries.filter((entry) => entry.date.startsWith(expenseMonth));
   const monthSales = Object.values(dailySales).filter((entry) => entry.date.startsWith(expenseMonth)).sort((a, b) => b.date.localeCompare(a.date));
-  const driverCashFor = (day: string) => records.reduce((sum, record) => {
+  const deliveries = new Map<string, number>();
+  const driverBills = new Map<string, number>();
+  const registerBills = new Map<string, number>();
+  for (const record of records) {
     const s = current(record);
-    return sum + (shiftRole(s) === "driver" && localInput(s.start).slice(0, 10) === day ? cashTotals(s).billTotals : 0);
-  }, 0);
-  const deliveryFor = (day: string) => records.reduce((sum, record) => {
-    const shift = current(record);
-    return sum + (shiftRole(shift) === "driver" && localInput(shift.start).slice(0, 10) === day ? totals(shift).deliveries : 0);
-  }, 0);
-  const storeCashFor = (day: string) => storeCashEntries.reduce((sum, entry) => sum + (entry.date === day ? storeCashAmount(entry) : 0), 0);
+    if (shiftRole(s) !== "driver") continue;
+    const day = localInput(s.start).slice(0, 10);
+    if (!day.startsWith(expenseMonth)) continue;
+    deliveries.set(day, (deliveries.get(day) || 0) + totals(s).deliveries);
+    driverBills.set(day, (driverBills.get(day) || 0) + cashTotals(s).billTotals);
+  }
+  for (const entry of monthStoreCash) {
+    registerBills.set(entry.date, (registerBills.get(entry.date) || 0) + storeCashAmount(entry));
+  }
   const rows = monthSales.map((sale) => {
     const expected = sale.pcSalesCents + sale.onlineOrdersCents;
-    const delivery = deliveryFor(sale.date), driverCash = driverCashFor(sale.date), storeCash = storeCashFor(sale.date);
+    const delivery = deliveries.get(sale.date) ?? 0;
+    const driverCash = driverBills.get(sale.date) ?? 0;
+    const storeCash = registerBills.get(sale.date) ?? 0;
     const difference = expected + delivery - sale.cloverGrossCents - sale.onlineReceivableCents - driverCash - storeCash;
     return { sale, expected, delivery, driverCash, storeCash, difference };
   });
@@ -500,98 +518,52 @@ function dailySalesView() {
   const editingSale = editingDailySalesDate ? dailySales[editingDailySalesDate] : null;
   const salesValue = (value?: number) => value === undefined ? "" : (value / 100).toFixed(2);
   const formDate = editingSale?.date || today();
-  const form = `<section class="card" id="daily-sales-form"><div class="row"><div><h2>${editingSale ? `Edit sales for ${esc(editingSale.date)}` : "Daily sales reconciliation"}</h2><p class="subtle">PC sales + online orders + driver delivery pay, minus Clover gross sales, online receivables, driver cash orders, and in-store cash.</p></div>${rows.length ? `<span class="pill">Month difference: ${money(monthlyDifference)}</span>` : ""}</div><form data-form="daily-sales"><div class="fields"><div><label for="sales-date">Date</label><input id="sales-date" name="date" type="date" value="${esc(formDate)}" required></div><div><label for="pc-sales">Milano’s PC sales</label><input id="pc-sales" name="pcSales" inputmode="decimal" placeholder="0.00" value="${salesValue(editingSale?.pcSalesCents)}" required></div><div><label for="online-orders">Online orders</label><input id="online-orders" name="onlineOrders" inputmode="decimal" placeholder="0.00" value="${salesValue(editingSale?.onlineOrdersCents)}" required></div><div><label for="clover-gross">Clover devices gross sales</label><input id="clover-gross" name="cloverGross" inputmode="decimal" placeholder="0.00" value="${salesValue(editingSale?.cloverGrossCents)}" required></div><div><label for="online-receivable">Online order receivable</label><input id="online-receivable" name="onlineReceivable" inputmode="decimal" placeholder="0.00" value="${salesValue(editingSale?.onlineReceivableCents)}" required></div></div><div class="form-actions"><button class="primary" type="submit">${editingSale ? "Update daily sales" : "Save daily sales"}</button>${editingSale ? '<button type="button" data-action="cancel-daily-sales-edit">Cancel</button>' : ""}</div><p class="subtle">${editingSale ? "Update the amounts or correct the date. You’ll be warned before replacing sales already saved on another date." : "Saving the same date updates that day."} Delivery pay, driver cash, and in-store cash are calculated automatically.</p></form></section>`;
-  const salesTable = `<section class="card table-wrap"><h2>Daily sales for ${esc(expenseMonth)}</h2>${rows.length ? `<table><thead><tr><th>Date</th><th>PC + online</th><th>Clover</th><th>Online receivable</th><th>Delivery</th><th>Driver cash</th><th>Store cash</th><th>Difference</th><th></th></tr></thead><tbody>${rows.map(({ sale, expected, delivery, driverCash, storeCash, difference }) => `<tr><td>${esc(sale.date)}</td><td><details class="sales-breakdown"><summary>${money(expected)}</summary><div><span>PC sales <strong>${money(sale.pcSalesCents)}</strong></span><span>Online orders <strong>${money(sale.onlineOrdersCents)}</strong></span></div></details></td><td>${money(sale.cloverGrossCents)}</td><td>${money(sale.onlineReceivableCents)}</td><td>${money(delivery)}</td><td>${money(driverCash)}</td><td>${money(storeCash)}</td><td><strong class="${difference === 0 ? "balanced" : "unbalanced"}">${money(difference)}</strong></td><td><div class="table-actions"><button data-action="edit-daily-sales" data-date="${esc(sale.date)}">Edit</button><button data-action="delete-daily-sales" data-date="${esc(sale.date)}">Delete</button></div></td></tr>`).join("")}</tbody></table>` : '<div class="empty">No daily sales entered for this month.</div>'}</section>`;
+  const form = `<section class="card" id="daily-sales-form"><div class="row"><div><h2>${editingSale ? `Edit sales for ${esc(editingSale.date)}` : "Daily sales reconciliation"}</h2><p class="subtle">PC sales + online orders + driver delivery pay, minus Clover gross sales, online receivables, driver cash orders, and in-store cash.</p><p class="subtle">A $0 difference is balanced. A positive amount means some sales are unmatched. A negative amount means recorded payments exceed sales.</p></div>${rows.length ? `<span class="pill">Month unreconciled difference: ${money(monthlyDifference)}</span>` : ""}</div><form data-form="daily-sales"><div class="fields"><div><label for="sales-date">Date</label><input id="sales-date" name="date" type="date" value="${esc(formDate)}" required></div><div><label for="pc-sales">Milano’s PC sales</label><input id="pc-sales" name="pcSales" inputmode="decimal" placeholder="0.00" value="${salesValue(editingSale?.pcSalesCents)}" required></div><div><label for="online-orders">Online orders</label><input id="online-orders" name="onlineOrders" inputmode="decimal" placeholder="0.00" value="${salesValue(editingSale?.onlineOrdersCents)}" required></div><div><label for="clover-gross">Clover devices gross sales</label><input id="clover-gross" name="cloverGross" inputmode="decimal" placeholder="0.00" value="${salesValue(editingSale?.cloverGrossCents)}" required></div><div><label for="online-receivable">Online order receivable</label><input id="online-receivable" name="onlineReceivable" inputmode="decimal" placeholder="0.00" value="${salesValue(editingSale?.onlineReceivableCents)}" required></div></div><div class="form-actions"><button class="primary" type="submit">${editingSale ? "Update daily sales" : "Save daily sales"}</button>${editingSale ? '<button type="button" data-action="cancel-daily-sales-edit">Cancel</button>' : ""}</div><p class="subtle">${editingSale ? "Update the amounts or correct the date. You’ll be warned before replacing sales already saved on another date." : "Saving the same date updates that day."} Delivery pay, driver cash, and in-store cash are calculated automatically.</p></form></section>`;
+  const salesTable = `<section class="card table-wrap sales-table"><h2>Daily sales for ${esc(expenseMonth)}</h2>${rows.length ? `<table><thead><tr><th>Date</th><th>PC + online</th><th>Clover</th><th>Online receivable</th><th>Delivery</th><th>Driver cash</th><th>Store cash</th><th>Unreconciled difference</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${rows.map(({ sale, expected, delivery, driverCash, storeCash, difference }) => `<tr><td>${esc(sale.date)}</td><td><details class="sales-breakdown"><summary>${money(expected)}</summary><div><span>PC sales <strong>${money(sale.pcSalesCents)}</strong></span><span>Online orders <strong>${money(sale.onlineOrdersCents)}</strong></span></div></details></td><td>${money(sale.cloverGrossCents)}</td><td>${money(sale.onlineReceivableCents)}</td><td>${money(delivery)}</td><td>${money(driverCash)}</td><td>${money(storeCash)}</td><td><strong class="${difference === 0 ? "balanced" : "unbalanced"}">${money(difference)}</strong></td><td><div class="table-actions"><button data-action="edit-daily-sales" data-date="${esc(sale.date)}">Edit</button><button data-action="delete-daily-sales" data-date="${esc(sale.date)}">Delete</button></div></td></tr>`).join("")}</tbody></table>` : '<div class="empty">No daily sales entered for this month.</div>'}</section>`;
   const storeCashTable = `<section class="card table-wrap"><h2>In-store cash entries</h2>${monthStoreCash.length ? `<table><thead><tr><th>Date</th><th>Time</th><th>Bill number</th><th>Amount</th></tr></thead><tbody>${monthStoreCash.map((entry) => `<tr><td>${esc(entry.date)}</td><td>${time(entry.createdAt)}</td><td>${esc(entry.billNumber || "Not recorded")}</td><td>${money(storeCashAmount(entry))}${entry.corrections ? ' <span class="subtle">Corrected</span>' : ""}</td></tr>`).join("")}</tbody></table>` : '<div class="empty">No in-store cash entries for this month.</div>'}</section>`;
   return form + salesTable + storeCashTable;
 }
 
-function expensesView() {
-  const monthExpenses = expenses.filter((e) => e.date.startsWith(expenseMonth));
-  const monthShifts = records.filter((r) => localInput(current(r).start).startsWith(expenseMonth));
-  const foodCost = monthExpenses.reduce((sum, e) => sum + e.amountCents, 0);
-  const employeeCost = monthShifts.reduce((sum, r) => sum + totals(current(r)).wages, 0);
-  const byCompany = monthExpenses.reduce<Record<string, number>>((result, e) => {
-    result[e.companyName] = (result[e.companyName] || 0) + e.amountCents;
-    return result;
-  }, {});
-  const driverPayouts = monthShifts.reduce<Record<string, { name: string; deliveries: number; tips: number }>>((result, record) => {
-    const s = current(record), t = totals(s);
-    if (shiftRole(s) !== "driver") return result;
-    result[s.employeeId] ||= { name: s.employeeName, deliveries: 0, tips: 0 };
-    result[s.employeeId].deliveries += t.deliveries;
-    result[s.employeeId].tips += t.tips + t.onlineTips + t.cashTips;
-    return result;
-  }, {});
-  const deliveryTotal = Object.values(driverPayouts).reduce((sum, row) => sum + row.deliveries, 0);
-  const tipTotal = Object.values(driverPayouts).reduce((sum, row) => sum + row.tips, 0);
-  return `<div class="intro"><div><div class="eyebrow">Management</div><h1>Monthly expenses</h1><span class="subtle">Track supplier orders, hourly wages, deliveries, and tips.</span></div><input id="expense-month" type="month" value="${expenseMonth}"></div><div class="split"><section class="card"><h2>Monthly overview</h2><div class="summary-line"><span>Food cost</span><strong>${money(foodCost)}</strong></div><div class="summary-line"><span>Employee cost (hourly pay)</span><strong>${money(employeeCost)}</strong></div><div class="grand"><span>Total tracked cost</span><strong>${money(foodCost + employeeCost)}</strong></div><p class="subtle">Delivery fees and tips are listed separately below and are not included in total tracked cost.</p>${Object.keys(byCompany).length ? `<h3>Food cost by company</h3>${Object.entries(byCompany).sort((a, b) => b[1] - a[1]).map(([name, amount]) => `<div class="summary-line"><span>${esc(name)}</span><strong>${money(amount)}</strong></div>`).join("")}` : ""}</section><section class="card"><h2>Add supplier company</h2><form data-form="company"><label for="company-name">Company name</label><div class="entry-input"><input id="company-name" name="name" maxlength="100" placeholder="Supplier name" required><button class="primary" type="submit">Add</button></div></form><h2 style="margin-top:28px">Add order expense</h2><form data-form="expense"><label for="expense-company">Company</label><select id="expense-company" name="companyId" required><option value="">Select company</option>${Object.entries(companies).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([id, c]) => `<option value="${esc(id)}">${esc(c.name)}</option>`).join("")}</select><label for="expense-date">Order date</label><input id="expense-date" name="date" type="date" value="${today()}" required><label for="expense-amount">Total ordered</label><input id="expense-amount" name="amount" inputmode="decimal" placeholder="0.00" required><button class="primary wide" type="submit">Save expense</button></form></section></div><section class="card table-wrap"><h2>Deliveries and tips</h2>${Object.keys(driverPayouts).length ? `<table><thead><tr><th>Driver</th><th>Delivery fees</th><th>Tips</th><th>Total</th></tr></thead><tbody>${Object.values(driverPayouts).sort((a, b) => a.name.localeCompare(b.name)).map((row) => `<tr><td><strong>${esc(row.name)}</strong></td><td>${money(row.deliveries)}</td><td>${money(row.tips)}</td><td><strong>${money(row.deliveries + row.tips)}</strong></td></tr>`).join("")}<tr><td><strong>Monthly total</strong></td><td><strong>${money(deliveryTotal)}</strong></td><td><strong>${money(tipTotal)}</strong></td><td><strong>${money(deliveryTotal + tipTotal)}</strong></td></tr></tbody></table>` : '<div class="empty">No driver cash-outs for this month.</div>'}</section><section class="card table-wrap"><h2>Orders for ${esc(expenseMonth)}</h2>${monthExpenses.length ? `<table><thead><tr><th>Date</th><th>Company</th><th>Total</th><th></th></tr></thead><tbody>${monthExpenses.map((e) => `<tr><td>${esc(e.date)}</td><td>${esc(e.companyName)}</td><td>${money(e.amountCents)}</td><td><button data-action="delete-expense" data-id="${e.id}">Delete</button></td></tr>`).join("")}</tbody></table>` : '<div class="empty">No supplier orders entered for this month.</div>'}</section>`;
+function report() {
+  return buildReport(expenseMonth, today(), { expenses, records, dailySales, monthlyRentCents });
 }
 
-function organizedExpensesView() {
-  const monthExpenses = expenses.filter((entry) => entry.date.startsWith(expenseMonth));
-  const foodExpenses = monthExpenses.filter((entry) => entry.costType !== "operating");
-  const otherExpenses = monthExpenses.filter((entry) => entry.costType === "operating");
-  const monthShifts = records.filter((record) => localInput(current(record).start).startsWith(expenseMonth));
-  const monthSales = Object.values(dailySales).filter((entry) => entry.date.startsWith(expenseMonth));
-  const foodCost = foodExpenses.reduce((sum, entry) => sum + entry.amountCents, 0);
-  const otherCost = otherExpenses.reduce((sum, entry) => sum + entry.amountCents, 0);
-  const employeeCost = monthShifts.reduce((sum, record) => sum + totals(current(record)).wages, 0);
-  const employeeDeliveryCost = monthShifts.reduce((sum, record) => {
-    const shift = current(record);
-    return sum + (shiftRole(shift) === "driver" ? totals(shift).deliveries : 0);
-  }, 0);
-  const recordedSales = monthSales.reduce((sum, entry) => sum + entry.pcSalesCents + entry.onlineOrdersCents, 0);
-  const operatingCosts = foodCost + otherCost + employeeCost + employeeDeliveryCost + monthlyRentCents;
-  const amountLeft = recordedSales - operatingCosts;
-  const byCompany = foodExpenses.reduce<Record<string, number>>((result, entry) => {
-    result[entry.companyName] = (result[entry.companyName] || 0) + entry.amountCents;
-    return result;
-  }, {});
-  const otherByCompany = otherExpenses.reduce<Record<string, number>>((result, entry) => {
-    result[entry.companyName] = (result[entry.companyName] || 0) + entry.amountCents;
-    return result;
-  }, {});
-  const payroll = monthShifts.reduce<Record<string, { name: string; role: EmployeeRole; wages: number; deliveries: number; tips: number }>>((result, record) => {
-    const shift = current(record), shiftTotals = totals(shift), role = shiftRole(shift);
-    result[shift.employeeId] ||= { name: shift.employeeName, role, wages: 0, deliveries: 0, tips: 0 };
-    result[shift.employeeId].wages += shiftTotals.wages;
-    if (role === "driver") {
-      result[shift.employeeId].deliveries += shiftTotals.deliveries;
-      result[shift.employeeId].tips += shiftTotals.tips + shiftTotals.onlineTips + shiftTotals.cashTips;
-    }
-    return result;
-  }, {});
-  const deliveryTotal = employeeDeliveryCost;
-  const tipTotal = Object.values(payroll).reduce((sum, row) => sum + row.tips, 0);
-  const chartMax = Math.max(recordedSales, operatingCosts, Math.abs(amountLeft), foodCost, otherCost, employeeCost, employeeDeliveryCost, monthlyRentCents, 1);
-  const chartBar = (label: string, amount: number, tone = "") => `<div class="chart-row"><div class="chart-label"><span>${label}</span><strong>${money(amount)}</strong></div><div class="chart-track"><span class="chart-fill ${tone}" style="width:${Math.max(2, Math.round((Math.abs(amount) / chartMax) * 100))}%"></span></div></div>`;
-  const tabs = ([
-    ["overview", "Overview"],
-    ["sales", "Sales"],
-    ["suppliers", "Food Costs"],
-    ["operating", "Operating Expenses"],
-    ["payroll", "Payroll"],
-    ["settings", "Settings"],
-  ] as [ExpenseTab, string][]).map(([id, label]) => `<button data-action="expense-tab" data-tab="${id}" class="${expenseTab === id ? "active" : ""}" aria-selected="${expenseTab === id}">${label}</button>`).join("");
+function expenseContent() {
+  switch (expenseTab) {
+    case "overview": return overview(report(), trend);
+    case "sales": return dailySalesView();
+    case "payroll": return payroll(report().selected);
+    case "suppliers":
+    case "operating":
+      return purchases(report(), expenseTab === "suppliers" ? "food" : "operating", companies, today(), supplierFilter);
+    case "settings":
+      return `<section class="card settings-card"><div class="eyebrow">Expense settings</div><h2>Fixed monthly rent</h2><p class="subtle">This amount is automatically counted once in every month’s overview. Enter $0.00 if there is no rent to count.</p><form data-form="monthly-rent"><label for="monthly-rent">Rent paid each month</label><input id="monthly-rent" name="amount" inputmode="decimal" value="${(monthlyRentCents / 100).toFixed(2)}" required><button class="primary" type="submit">Save monthly rent</button></form></section>`;
+  }
+}
 
-  const overview = `<div class="expense-grid"><section class="card"><div class="eyebrow">Monthly performance</div><h2>Money in and out</h2><div class="summary-line"><span>Recorded sales</span><strong>${money(recordedSales)}</strong></div><div class="summary-line"><span>Food cost</span><strong>${money(foodCost)}</strong></div><div class="summary-line"><span>Operating expenses</span><strong>${money(otherCost)}</strong></div><div class="summary-line"><span>Employee cost (hourly pay)</span><strong>${money(employeeCost)}</strong></div><div class="summary-line"><span>Employee cost (delivery pay)</span><strong>${money(employeeDeliveryCost)}</strong></div><div class="summary-line"><span>Fixed monthly rent</span><strong>${money(monthlyRentCents)}</strong></div><div class="summary-line total-line"><span>Total operating costs</span><strong>${money(operatingCosts)}</strong></div><div class="grand result-total ${amountLeft < 0 ? "negative" : "positive"}"><span>Amount left after tracked costs</span><strong>${money(amountLeft)}</strong></div><p class="subtle">Recorded sales − food costs − operating expenses − hourly employee pay − driver delivery pay − rent. Tips remain separate and are not deducted here.</p></section><section class="card chart-card"><div class="eyebrow">Cash flow</div><h2>Sales compared with costs</h2>${chartBar("Recorded sales", recordedSales, "income")}${chartBar("Operating costs", operatingCosts, "cost")}${chartBar("Amount left", amountLeft, amountLeft < 0 ? "loss" : "remaining")}</section></div><section class="card chart-card"><div class="row"><div><div class="eyebrow">Cost breakdown</div><h2>Where operating costs went</h2></div><span class="pill">${esc(expenseMonth)}</span></div>${chartBar("Food", foodCost, "food")}${chartBar("Operating expenses", otherCost, "cost")}${chartBar("Hourly employee pay", employeeCost, "payroll")}${chartBar("Driver delivery pay", employeeDeliveryCost, "delivery")}${chartBar("Rent", monthlyRentCents, "rent")}</section>`;
+function selectMonth(value: string) {
+  if (validMonth(value)) {
+    expenseMonth = value;
+    editingDailySalesDate = "";
+    supplierFilter = "";
+    message = "";
+  }
+  render();
+  root.querySelector<HTMLInputElement>("#expense-month")?.focus({ preventScroll: true });
+}
 
-  const sales = dailySalesView()
-    .replace("Month difference:", "Month unreconciled difference:")
-    .replace("<th>Difference</th>", "<th>Unreconciled difference</th>")
-    .replace("</p></div>", "</p><p class=\"subtle\"><strong>What it means:</strong> $0 is balanced. A positive amount means some sales are not matched to a recorded payment source. A negative amount means recorded payment sources are higher than sales.</p></div>");
-
-  const companyOptions = Object.entries(companies).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([id, company]) => `<option value="${esc(id)}">${esc(company.name)}</option>`).join("");
-  const suppliers = `<div class="split"><section class="card"><h2>Add supplier company</h2><form data-form="company"><label for="company-name">Company name</label><div class="entry-input"><input id="company-name" name="name" maxlength="100" placeholder="Supplier name" required><button class="primary" type="submit">Add</button></div></form><h2 style="margin-top:28px">Add food order</h2><form data-form="expense"><input type="hidden" name="costType" value="food"><label for="expense-company">Food supplier</label><select id="expense-company" name="companyId" required><option value="">Select company</option>${companyOptions}</select><label for="expense-date">Order date</label><input id="expense-date" name="date" type="date" value="${today()}" required><label for="expense-amount">Total ordered</label><input id="expense-amount" name="amount" inputmode="decimal" placeholder="0.00" required><button class="primary wide" type="submit">Save food cost</button></form></section><section class="card"><h2>Food cost by company</h2>${Object.keys(byCompany).length ? Object.entries(byCompany).sort((a, b) => b[1] - a[1]).map(([name, amount]) => `<div class="summary-line"><span>${esc(name)}</span><strong>${money(amount)}</strong></div>`).join("") + `<div class="grand"><span>Total food cost</span><strong>${money(foodCost)}</strong></div>` : '<div class="empty">No food costs entered for this month.</div>'}</section></div><section class="card table-wrap"><h2>Food orders for ${esc(expenseMonth)}</h2>${foodExpenses.length ? `<table><thead><tr><th>Date</th><th>Company</th><th>Total</th><th></th></tr></thead><tbody>${foodExpenses.map((entry) => `<tr><td>${esc(entry.date)}</td><td>${esc(entry.companyName)}</td><td>${money(entry.amountCents)}</td><td><button data-action="delete-expense" data-id="${entry.id}">Delete</button></td></tr>`).join("")}</tbody></table>` : '<div class="empty">No food orders entered for this month.</div>'}</section>`;
-
-  const operating = `<div class="split"><section class="card"><div class="eyebrow">Non-food business costs</div><h2>Add operating expense</h2><p class="subtle">Use this for cutlery, cleaning supplies, repairs, utilities, equipment, and other non-food purchases.</p><form data-form="expense"><input type="hidden" name="costType" value="operating"><label for="operating-company">Company</label><select id="operating-company" name="companyId" required><option value="">Select company</option>${companyOptions}</select><label for="operating-date">Expense date</label><input id="operating-date" name="date" type="date" value="${today()}" required><label for="operating-amount">Amount paid</label><input id="operating-amount" name="amount" inputmode="decimal" placeholder="0.00" required><button class="primary wide" type="submit">Save operating expense</button></form><h3 style="margin-top:28px">Add a new company</h3><form data-form="company"><div class="entry-input"><input name="name" maxlength="100" placeholder="Company name" aria-label="Company name" required><button class="primary" type="submit">Add</button></div></form></section><section class="card"><h2>Operating expenses by company</h2>${Object.keys(otherByCompany).length ? Object.entries(otherByCompany).sort((a, b) => b[1] - a[1]).map(([name, amount]) => `<div class="summary-line"><span>${esc(name)}</span><strong>${money(amount)}</strong></div>`).join("") + `<div class="grand"><span>Total operating expenses</span><strong>${money(otherCost)}</strong></div>` : '<div class="empty">No operating expenses entered for this month.</div>'}</section></div><section class="card table-wrap"><h2>Operating expenses for ${esc(expenseMonth)}</h2>${otherExpenses.length ? `<table><thead><tr><th>Date</th><th>Company</th><th>Total</th><th></th></tr></thead><tbody>${otherExpenses.map((entry) => `<tr><td>${esc(entry.date)}</td><td>${esc(entry.companyName)}</td><td>${money(entry.amountCents)}</td><td><button data-action="delete-expense" data-id="${entry.id}">Delete</button></td></tr>`).join("")}</tbody></table>` : '<div class="empty">No operating expenses entered for this month.</div>'}</section>`;
-
-  const payrollView = `<section class="card table-wrap"><div class="row"><div><h2>Employee pay for ${esc(expenseMonth)}</h2><p class="subtle">Hourly pay and driver delivery pay are included in operating costs. Tips remain separate.</p></div><span class="pill">Employee cost ${money(employeeCost + deliveryTotal)}</span></div>${Object.keys(payroll).length ? `<table><thead><tr><th>Employee</th><th>Role</th><th>Hourly pay</th><th>Delivery pay</th><th>Tips</th></tr></thead><tbody>${Object.values(payroll).sort((a, b) => a.name.localeCompare(b.name)).map((row) => `<tr><td><strong>${esc(row.name)}</strong></td><td>${roleName(row.role)}</td><td>${money(row.wages)}</td><td>${row.role === "driver" ? money(row.deliveries) : "—"}</td><td>${row.role === "driver" ? money(row.tips) : "—"}</td></tr>`).join("")}<tr><td colspan="2"><strong>Monthly totals</strong></td><td><strong>${money(employeeCost)}</strong></td><td><strong>${money(deliveryTotal)}</strong></td><td><strong>${money(tipTotal)}</strong></td></tr></tbody></table>` : '<div class="empty">No employee cash-outs for this month.</div>'}</section>`;
-
-  const settings = `<section class="card settings-card"><div class="eyebrow">Expense settings</div><h2>Fixed monthly rent</h2><p class="subtle">This amount is automatically counted once in every month’s overview. Enter $0.00 if there is no rent to count.</p><form data-form="monthly-rent"><label for="monthly-rent">Rent paid each month</label><input id="monthly-rent" name="amount" inputmode="decimal" value="${(monthlyRentCents / 100).toFixed(2)}" required><button class="primary" type="submit">Save monthly rent</button></form></section>`;
-  const content: Record<ExpenseTab, string> = { overview, sales, suppliers, operating, payroll: payrollView, settings };
-  return `<div class="intro expenses-intro"><div><div class="eyebrow">Management</div><h1>Business finances</h1><span class="subtle">Review sales, operating costs, and the amount left for each month.</span></div><label class="month-picker" for="expense-month"><span>Viewing month</span><input id="expense-month" type="month" value="${expenseMonth}"></label></div><nav class="expense-tabs" aria-label="Expense sections" role="tablist">${tabs}</nav><div class="expense-panel" role="tabpanel">${content[expenseTab]}</div>`;
+// Updating only the ledger keeps a partially typed purchase intact.
+function filterSupplier(id: string) {
+  supplierFilter = id;
+  const kind = expenseTab === "suppliers" ? "food" : "operating";
+  const node = document.getElementById("order-ledger");
+  if (!node) return;
+  node.outerHTML = ledger(report(), kind, id);
+  root.querySelectorAll<HTMLButtonElement>(".supplier-mix [data-supplier]").forEach(button => {
+    button.setAttribute("aria-pressed", String(button.dataset.supplier === id));
+  });
+  document.getElementById("supplier-filter")?.focus({ preventScroll: true });
+  document.getElementById("order-ledger")?.scrollIntoView({ block: "start" });
 }
 
 const inventoryStatus = (item: InventoryItem): InventoryStatus => item.status || ((item.currentValue || 0) < (item.targetValue || 0) ? "needed" : "good");
@@ -628,7 +600,7 @@ function inventoryView() {
   }).join("");
   const tagButtons = `<button data-action="inventory-filter" data-id="all" class="${inventoryTagFilter === "all" ? "active" : ""}">All <span>${allItems.length}</span></button>${tags.map((tag) => `<button data-action="inventory-filter" data-id="${tag.id}" class="${inventoryTagFilter === tag.id ? "active" : ""}">${esc(tag.name)} <span>${allItems.filter((item) => item.tagId === tag.id).length}</span></button>`).join("")}<button data-action="inventory-filter" data-id="uncategorized" class="${inventoryTagFilter === "uncategorized" ? "active" : ""}">Uncategorized <span>${allItems.filter((item) => !item.tagId).length}</span></button>`;
   const toolsOpen = matchMedia("(max-width: 600px)").matches ? "" : "open";
-  const management = `<div class="inventory-layout"><aside class="inventory-sidebar"><details class="card inventory-tool inventory-add" ${toolsOpen}><summary><span>Add inventory item</span><small>Create a new checklist item</small></summary><form data-form="inventory-add"><label for="inventory-name">Item name</label><input id="inventory-name" name="name" maxlength="100" placeholder="e.g. Pizza boxes" required><label for="inventory-tag">Tag</label><select id="inventory-tag" name="tagId">${tagOptions()}</select><label for="inventory-start-status">Starting status</label><select id="inventory-start-status" name="status"><option value="good">✓ Good</option><option value="needed">× Need to buy</option></select><button class="primary wide" type="submit">Add inventory item</button></form></details><details class="card inventory-tool inventory-tags" ${toolsOpen}><summary><span>Create a tag</span><small>Organize items into groups</small></summary><p class="subtle">Examples: Produce, Dairy, Packaging, Cleaning.</p><form data-form="inventory-tag"><div class="entry-input"><input name="name" maxlength="60" placeholder="Tag name" required><button class="primary" type="submit">Add</button></div></form></details></aside><section class="inventory-content"><nav class="inventory-tag-nav" aria-label="Inventory tags">${tagButtons}</nav>${groups || '<div class="card empty">No inventory items in this tag.</div>'}</section></div>`;
+  const management = `<div class="inventory-layout"><aside class="inventory-sidebar"><details class="card inventory-tool inventory-add" ${toolsOpen}><summary><span>Add inventory item</span><small>Create a new checklist item</small></summary><form data-form="inventory-add"><label for="inventory-name">Item name</label><input id="inventory-name" name="name" maxlength="100" placeholder="e.g. Pizza boxes" required><label for="inventory-tag">Tag</label><select id="inventory-tag" name="tagId">${tagOptions()}</select><label for="inventory-start-status">Starting status</label><select id="inventory-start-status" name="status"><option value="good">✓ Good</option><option value="needed">× Need to buy</option></select><button class="primary wide" type="submit">Add inventory item</button></form></details><details class="card inventory-tool inventory-tags" ${toolsOpen}><summary><span>Create a tag</span><small>Organize items into groups</small></summary><p class="subtle">Examples: Produce, Dairy, Packaging, Cleaning.</p><form data-form="inventory-tag"><div class="entry-input"><input name="name" maxlength="60" aria-label="Tag name" placeholder="Tag name" required><button class="primary" type="submit">Add</button></div></form></details></aside><section class="inventory-content"><nav class="inventory-tag-nav" aria-label="Inventory tags">${tagButtons}</nav>${groups || '<div class="card empty">No inventory items in this tag.</div>'}</section></div>`;
   const shoppingItems = [...allItems].sort((a, b) => Number(inventoryStatus(b) === "needed") - Number(inventoryStatus(a) === "needed") || a.name.localeCompare(b.name));
   const shoppingGroups = [{ id: "all", name: "All" }, ...tags, ...(allItems.some((item) => !item.tagId) ? [{ id: "uncategorized", name: "Uncategorized" }] : [])];
   if (!shoppingGroups.some((group) => group.id === shoppingTagFilter)) shoppingTagFilter = "all";
@@ -675,7 +647,7 @@ function scheduleView() {
     const count = Object.values(scheduledShifts).filter((item) => item.employeeId === id).length;
     return `<div class="schedule-person"><div><strong>${esc(employee.name)}</strong><span>${roleName(employeeRole(employee))} · ${count} shift${count === 1 ? "" : "s"}</span></div><button data-action="share-employee-schedule" data-id="${id}" ${count ? "" : "disabled"}>Share</button></div>`;
   }).join("");
-  return `<div class="intro"><div><div class="eyebrow">Management</div><h1>Staff schedule</h1><span class="subtle">Set store hours, assign the team, then share a clear weekly schedule.</span></div><div class="schedule-actions"><button data-action="copy-schedule">Copy schedule</button><button class="primary" data-action="print-schedule">Print schedule</button></div></div><div class="schedule-week-picker"><button data-action="schedule-week" data-offset="-7" aria-label="Previous week">←</button><label for="schedule-week"><span>Week of</span><input id="schedule-week" type="date" value="${scheduleWeek}"></label><button data-action="schedule-week" data-offset="7" aria-label="Next week">→</button><span class="pill">${shortScheduleDate(scheduleWeek)}–${shortScheduleDate(weekEnd)}</span></div><div class="schedule-layout"><aside><section class="card"><h2>Add a shift</h2><p class="subtle">Choose an employee, day, and shift time.</p><form data-form="schedule-shift"><label for="schedule-employee">Employee</label><select id="schedule-employee" name="employeeId" required><option value="">Select employee</option>${employees.map(([id, employee]) => `<option value="${esc(id)}">${esc(employee.name)} · ${roleName(employeeRole(employee))}</option>`).join("")}</select><label for="schedule-date">Day</label><select id="schedule-date" name="date" required>${scheduleDays.map((_, index) => { const value = addDays(scheduleWeek, index); return `<option value="${value}">${dayNames[index]} · ${shortScheduleDate(value)}</option>`; }).join("")}</select><div class="fields"><div><label for="schedule-start">Starts</label><input id="schedule-start" name="start" type="time" required></div><div><label for="schedule-end">Ends</label><input id="schedule-end" name="end" type="time" required></div></div><button class="primary wide" type="submit">Add to schedule</button></form></section><details class="card opening-hours"><summary><strong>Weekly opening hours</strong><span class="subtle">Used on every schedule</span></summary><form data-form="opening-hours">${hoursRows}<button class="primary wide" type="submit">Save opening hours</button></form></details><section class="card"><h2>Share with employees</h2><p class="subtle">Share copies one employee’s shifts so you can paste them into a text message.</p>${staff || '<div class="empty">Add employees first.</div>'}</section></aside><div class="weekly-schedule" id="weekly-schedule"><div class="schedule-print-title"><div><div class="eyebrow">Milano’s Pizzeria</div><h2>Staff schedule</h2></div><strong>${shortScheduleDate(scheduleWeek)}–${shortScheduleDate(weekEnd)}</strong></div>${days}</div></div>`;
+  return `<div class="intro"><div><div class="eyebrow">Management</div><h1>Staff schedule</h1><span class="subtle">Set store hours, assign the team, then share a clear weekly schedule.</span></div><div class="schedule-actions"><button data-action="copy-schedule">Copy schedule</button><button class="primary" data-action="print-schedule">Print schedule</button></div></div><div class="schedule-week-picker"><button data-action="schedule-week" data-offset="-7" aria-label="Previous week">←</button><label for="schedule-week"><span>Week of</span><input id="schedule-week" aria-label="Schedule week" type="date" value="${scheduleWeek}"></label><button data-action="schedule-week" data-offset="7" aria-label="Next week">→</button><span class="pill">${shortScheduleDate(scheduleWeek)}–${shortScheduleDate(weekEnd)}</span></div><div class="schedule-layout"><aside><section class="card"><h2>Add a shift</h2><p class="subtle">Choose an employee, day, and shift time.</p><form data-form="schedule-shift"><label for="schedule-employee">Employee</label><select id="schedule-employee" name="employeeId" required><option value="">Select employee</option>${employees.map(([id, employee]) => `<option value="${esc(id)}">${esc(employee.name)} · ${roleName(employeeRole(employee))}</option>`).join("")}</select><label for="schedule-date">Day</label><select id="schedule-date" name="date" required>${scheduleDays.map((_, index) => { const value = addDays(scheduleWeek, index); return `<option value="${value}">${dayNames[index]} · ${shortScheduleDate(value)}</option>`; }).join("")}</select><div class="fields"><div><label for="schedule-start">Starts</label><input id="schedule-start" name="start" type="time" required></div><div><label for="schedule-end">Ends</label><input id="schedule-end" name="end" type="time" required></div></div><button class="primary wide" type="submit">Add to schedule</button></form></section><details class="card opening-hours"><summary><strong>Weekly opening hours</strong><span class="subtle">Used on every schedule</span></summary><form data-form="opening-hours">${hoursRows}<button class="primary wide" type="submit">Save opening hours</button></form></details><section class="card"><h2>Share with employees</h2><p class="subtle">Share copies one employee’s shifts so you can paste them into a text message.</p>${staff || '<div class="empty">Add employees first.</div>'}</section></aside><div class="weekly-schedule" id="weekly-schedule"><div class="schedule-print-title"><div><div class="eyebrow">Milano’s Pizzeria</div><h2>Staff schedule</h2></div><strong>${shortScheduleDate(scheduleWeek)}–${shortScheduleDate(weekEnd)}</strong></div>${days}</div></div>`;
 }
 
 const scheduledMinutes = (item: ScheduledShift) => {
@@ -711,7 +683,7 @@ function professionalScheduleView() {
   const filters = (["all", "driver", "cook", "cashier"] as const).map((role) => `<button data-action="schedule-filter" data-role="${role}" class="${scheduleRoleFilter === role ? "active" : ""}">${role === "all" ? "All staff" : roleName(role)}</button>`).join("");
   const hoursRows = scheduleDays.map((day, index) => { const value = openingHours[day]; return `<div class="hours-row"><strong>${dayNames[index]}</strong><label class="closed-toggle"><input type="checkbox" name="${day}-closed" ${value?.closed ? "checked" : ""}> Closed</label><input type="time" name="${day}-open" value="${value?.open || "11:00"}" aria-label="${dayNames[index]} opening time"><span>to</span><input type="time" name="${day}-close" value="${value?.close || "22:00"}" aria-label="${dayNames[index]} closing time"></div>`; }).join("");
   const status = publishedSchedule ? `<span class="publish-status ${publishedMatches ? "current" : "changes"}">${publishedMatches ? "Published" : "Unpublished changes"}</span>` : '<span class="publish-status changes">Not published</span>';
-  return `<div class="schedule-shell"><div class="schedule-command"><div><div class="eyebrow">Management</div><h1>Staff schedule</h1><p class="subtle">Build the week, review coverage, then publish one team link.</p></div><div class="publish-controls">${status}${publishedSchedule ? '<button data-action="copy-schedule-link">Copy team link</button>' : ""}<button class="primary" data-action="publish-schedule">${publishedSchedule ? "Publish updates" : "Publish schedule"}</button></div></div><div class="schedule-toolbar"><div class="week-controls"><button data-action="schedule-week" data-offset="-7" aria-label="Previous week">←</button><button data-action="schedule-today">Today</button><label for="schedule-week"><input id="schedule-week" type="date" value="${scheduleWeek}"><strong>${shortScheduleDate(scheduleWeek)}–${shortScheduleDate(addDays(scheduleWeek, 6))}</strong></label><button data-action="schedule-week" data-offset="7" aria-label="Next week">→</button></div><div class="schedule-filters">${filters}</div><details class="hours-settings"><summary>Opening hours</summary><form data-form="opening-hours">${hoursRows}<button class="primary wide" type="submit">Save opening hours</button></form></details><button data-action="print-schedule">Print</button></div>${editor}<div class="roster-scroll"><div class="roster-grid" id="weekly-schedule"><div class="roster-corner"><strong>Team</strong><span>${employees.length} employees · ${visibleShiftCount} shifts</span></div>${headers}${rows || '<div class="empty roster-no-staff">No employees match this filter.</div>'}</div></div><div class="schedule-legend"><span><i class="role-driver"></i>Driver</span><span><i class="role-cook"></i>Cook</span><span><i class="role-cashier"></i>Cashier</span><span class="subtle">Click any + to assign a shift.</span></div></div>`;
+  return `<div class="schedule-shell"><div class="schedule-command"><div><div class="eyebrow">Management</div><h1>Staff schedule</h1><p class="subtle">Build the week, review coverage, then publish one team link.</p></div><div class="publish-controls">${status}${publishedSchedule ? '<button data-action="copy-schedule-link">Copy team link</button>' : ""}<button class="primary" data-action="publish-schedule">${publishedSchedule ? "Publish updates" : "Publish schedule"}</button></div></div><div class="schedule-toolbar"><div class="week-controls"><button data-action="schedule-week" data-offset="-7" aria-label="Previous week">←</button><button data-action="schedule-today">Today</button><label for="schedule-week"><input id="schedule-week" aria-label="Schedule week" type="date" value="${scheduleWeek}"><strong>${shortScheduleDate(scheduleWeek)}–${shortScheduleDate(addDays(scheduleWeek, 6))}</strong></label><button data-action="schedule-week" data-offset="7" aria-label="Next week">→</button></div><div class="schedule-filters">${filters}</div><details class="hours-settings"><summary>Opening hours</summary><form data-form="opening-hours">${hoursRows}<button class="primary wide" type="submit">Save opening hours</button></form></details><button data-action="print-schedule">Print</button></div>${editor}<div class="roster-scroll"><div class="roster-grid" id="weekly-schedule"><div class="roster-corner"><strong>Team</strong><span>${employees.length} employees · ${visibleShiftCount} shifts</span></div>${headers}${rows || '<div class="empty roster-no-staff">No employees match this filter.</div>'}</div></div><div class="schedule-legend"><span><i class="role-driver"></i>Driver</span><span><i class="role-cook"></i>Cook</span><span><i class="role-cashier"></i>Cashier</span><span class="subtle">Click any + to assign a shift.</span></div></div>`;
 }
 
 function publicScheduleView() {
@@ -738,7 +710,7 @@ function detailView() {
   const paymentBalance = status === "under_review" ? `<div class="payment-balance"><div><span class="subtle">Total pay</span><strong>${money(totalPay)}</strong></div><div><span class="subtle">Paid so far</span><strong>${paid === undefined ? "Not recorded" : money(paid)}</strong></div><div class="pending"><span>Pending pay</span><strong>${pending === null ? "Not recorded" : money(pending)}</strong></div></div>` : "";
   const partialPaymentForm = `<form data-form="partial-payment" class="partial-payment-form"><div><label for="partial-payment">Amount paid so far</label><input id="partial-payment" name="amount" inputmode="decimal" placeholder="0.00" value="${paid === undefined ? "" : (paid / 100).toFixed(2)}" required autofocus><p class="subtle">Enter the total amount paid toward this ${money(totalPay)} cash-out.</p></div><button class="primary" type="submit">Save partial payment</button><button type="button" data-action="cancel-partial-payment">Cancel</button></form>`;
   const reviewActions = status === "reviewed"
-    ? `<div class="row"><span>${reviewBadge(selected.id)}</span><span class="review-check" aria-label="Reviewed">✓</span></div>`
+    ? `<div class="row"><span>${reviewBadge(selected.id)}</span><span class="review-check" role="img" aria-label="Reviewed">✓</span></div>`
     : `${paymentBalance}<div class="row"><span>${reviewBadge(selected.id)}</span><div class="row"><button class="primary" data-action="set-review" data-status="reviewed">Mark Paid</button><button data-action="partial-payment">${status === "under_review" ? "Update Partial Payment" : "Partially Paid"}</button></div></div>${editingReviewPayment ? partialPaymentForm : ""}`;
   const itemized = shiftRole(s) === "driver" ? `<h2>Itemized entries</h2>${items("Delivery fees", s.deliveries)}${items("Tips", s.tips)}${items("Tips Online", s.onlineTips)}${cashItems(s)}` : "";
   const shiftDay = localInput(s.start).slice(0, 10);
@@ -755,13 +727,9 @@ function render() {
     return;
   }
   const datesOpen = root.querySelector<HTMLDetailsElement>(".date-options")?.open;
-  root.innerHTML = `<header><div class="brand"><span class="monogram">M</span><div><strong>milano’s</strong><small>PIZZERIA · EMPLOYEE DESK</small></div></div><nav aria-label="Main navigation"><button data-action="cashout-nav" class="${view === "cashout" || view === "device-login" ? "active" : ""}">Cash-out</button><button data-action="protected-nav" data-view="history" class="${view === "history" || view === "detail" ? "active" : ""}">History</button><button data-action="protected-nav" data-view="employees" class="${view === "employees" ? "active" : ""}">Employees</button><button data-action="protected-nav" data-view="expenses" class="${view === "expenses" ? "active" : ""}">Expenses</button></nav></header>${store.demo ? '<div class="notice">Preview mode · Records are temporary and cleared when you reload.</div>' : ""}<main>${message ? `<div role="alert" class="message ${success ? "success" : ""}">${esc(message)}</div>` : ""}${view === "cashout" ? cashout() : view === "device-login" ? deviceLoginView() : view === "login" ? loginView() : view === "history" && admin ? historyView() : view === "employees" && admin ? employeeView() : view === "expenses" && admin ? organizedExpensesView() : view === "schedule" && admin ? professionalScheduleView() : view === "detail" && admin ? detailView() : view === "saved" && selected ? `<div class="saved-heading"><span class="pill">${store.demo ? "Demo saved" : "Cash-out saved"}</span><h1>You’re all set.</h1><p class="subtle">The receipt below is for reference. An admin can print it from History.</p></div>${receipt(selected)}<div class="row" style="justify-content:center"><button class="primary" data-action="new">Next employee</button></div>` : ""}</main><footer>Milano’s Pizzeria · Employee cash-outs</footer>`;
-  const cashoutNav = root.querySelector<HTMLButtonElement>('button[data-action="cashout-nav"]');
-  cashoutNav?.insertAdjacentHTML("afterend", `<button data-action="store-cash-nav" class="${view === "store-cash" || (view === "device-login" && deviceTarget === "store-cash") ? "active" : ""}">Store Cash</button>`);
-  const expensesNav = root.querySelector<HTMLButtonElement>('button[data-view="expenses"]');
-  expensesNav?.insertAdjacentHTML("afterend", `<button data-action="protected-nav" data-view="inventory" class="${view === "inventory" ? "active" : ""}">Inventory</button>`);
-  root.querySelector<HTMLButtonElement>('button[data-view="inventory"]')?.insertAdjacentHTML("afterend", `<button data-action="protected-nav" data-view="schedule" class="${view === "schedule" ? "active" : ""}">Schedule</button>`);
-  if (view === "device-login" && deviceTarget === "store-cash") cashoutNav?.classList.remove("active");
+  const activeView = view === "device-login" ? deviceTarget : view === "login" ? loginTarget :
+    view === "detail" ? "history" : view === "saved" ? "cashout" : view;
+  root.innerHTML = `${header(activeView)}${store.demo ? '<div class="notice" role="status">Preview mode · Reloading clears temporary records.</div>' : ""}<main id="main" tabindex="-1">${message ? `<div role="alert" class="message ${success ? "success" : ""}">${esc(message)}</div>` : ""}${view === "cashout" ? cashout() : view === "device-login" ? deviceLoginView() : view === "login" ? loginView() : view === "history" && admin ? historyView() : view === "employees" && admin ? employeeView() : view === "expenses" && admin ? finances(expenseMonth, expenseTab, expenseContent()) : view === "schedule" && admin ? professionalScheduleView() : view === "detail" && admin ? detailView() : view === "saved" && selected ? `<div class="saved-heading"><span class="pill">${store.demo ? "Demo saved" : "Cash-out saved"}</span><h1>You’re all set.</h1><p class="subtle">The receipt below is for reference. An admin can print it from History.</p></div>${receipt(selected)}<div class="row" style="justify-content:center"><button class="primary" data-action="new">Next employee</button></div>` : ""}</main><footer>Milano’s Pizzeria · Employee cash-outs</footer>`;
   if (view === "store-cash") {
     root.querySelector("main")?.insertAdjacentHTML("beforeend", storeCashView());
     const overview = root.querySelector<HTMLElement>(".register-overview");
@@ -804,9 +772,28 @@ function render() {
     const note = startingCashInput.nextElementSibling;
     if (note) note.textContent = "This is filled automatically from today’s cash flow recorded in Store Cash.";
   }
-  if (datesOpen) root.querySelector<HTMLDetailsElement>(".date-options")!.open = true;
+  const options = root.querySelector<HTMLDetailsElement>(".date-options");
+  if (datesOpen && options) options.open = true;
+  updateTableAccess();
   if (busy) root.querySelectorAll<HTMLButtonElement>("button").forEach((b) => (b.disabled = true));
 }
+
+function updateTableAccess() {
+  root.querySelectorAll<HTMLElement>(".table-wrap, .roster-scroll").forEach(node => {
+    if (node.scrollWidth > node.clientWidth) {
+      node.tabIndex = 0;
+      node.setAttribute("role", "region");
+      const title = node.querySelector("h2") ?? node.parentElement?.querySelector("h2");
+      node.setAttribute("aria-label", title?.textContent || "Scrollable table");
+    } else {
+      node.removeAttribute("tabindex");
+      node.removeAttribute("role");
+      node.removeAttribute("aria-label");
+    }
+  });
+}
+window.addEventListener("resize", updateTableAccess);
+root.addEventListener("toggle", updateTableAccess, true);
 
 function print() {
   if (!selected) return;
@@ -841,10 +828,20 @@ async function shareSchedule(employeeId = "") {
 
 async function run(action: () => Promise<void>) {
   if (busy) return;
-  busy = true; message = ""; success = false; render();
+  busy = true; message = ""; success = false;
+  // Keep the current screen mounted while loading. In particular, an employee's
+  // saved draft must finish loading before the next time or bill can be entered.
+  root.setAttribute("aria-busy", "true");
+  root.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement>("button, input, select")
+    .forEach(control => { control.disabled = true; });
   try { await action(); }
   catch (error) { message = error instanceof Error ? error.message : "Something went wrong. Please try again."; }
-  finally { busy = false; saveDraftProgress(); render(); }
+  finally {
+    busy = false;
+    root.removeAttribute("aria-busy");
+    saveDraftProgress();
+    render();
+  }
 }
 
 async function openProtected(target: ProtectedView) {
@@ -857,7 +854,12 @@ async function afterLogin() {
   roster = await store.roster();
   try { rates = await store.getRates(); } catch { rates = { driver: 1300, cook: 1300, cashier: 1300 }; }
   if (loginTarget === "history") [records, reviews, cashFlows] = await Promise.all([store.allHistory(), store.getReviews(), store.getCashFlows()]);
-  if (loginTarget === "expenses") [records, companies, expenses, storeCashEntries, dailySales, monthlyRentCents] = await Promise.all([store.allHistory(), store.getCompanies(), store.getExpenses(), store.getStoreCash(), store.getDailySales(), store.getMonthlyRent()]);
+  if (loginTarget === "expenses") {
+    supplierFilter = "";
+    [records, companies, expenses, storeCashEntries, dailySales, monthlyRentCents] = await Promise.all([
+      store.allHistory(), store.getCompanies(), store.getExpenses(), store.getStoreCash(), store.getDailySales(), store.getMonthlyRent(),
+    ]);
+  }
   if (loginTarget === "inventory") [inventory, inventoryTags] = await Promise.all([store.getInventory(), store.getInventoryTags()]);
   if (loginTarget === "schedule") {
     const [savedHours, savedSchedule, published] = await Promise.all([store.getOpeningHours(), store.getSchedule(scheduleWeek), store.getPublishedSchedule(scheduleWeek)]);
@@ -886,6 +888,11 @@ root.addEventListener("input", (event) => {
 });
 
 root.addEventListener("keydown", (event) => {
+  const menu = root.querySelector<HTMLButtonElement>('#menu[aria-expanded="true"]');
+  if (event.key === "Escape" && menu) {
+    menu.setAttribute("aria-expanded", "false");
+    menu.focus();
+  }
   const el = event.target as HTMLInputElement;
   const form = el.closest<HTMLFormElement>("form[data-kind]");
   if (event.key === " " && el.name === "billNumber" && form) {
@@ -901,7 +908,9 @@ root.addEventListener("change", (event) => {
   const el = event.target as HTMLInputElement;
   if (el.dataset.draft === "employeeId" && !editId) {
     saveDraftProgress();
-    void run(async () => { await restoreDraftProgress(el.value); });
+    void run(() => restoreDraftProgress(el.value)).then(() => {
+      root.querySelector<HTMLSelectElement>("#employee")?.focus({ preventScroll: true });
+    });
     return;
   }
   if (el.dataset.draft) {
@@ -911,13 +920,24 @@ root.addEventListener("change", (event) => {
       const startingCash = cashFlows.reduce((sum, entry) => sum + (entry.date === today() && entry.employeeId === el.value ? cashFlowNet(entry) : 0), 0);
       draft.startingCash = (startingCash / 100).toFixed(2);
     }
-    pending = null; render();
+    pending = null;
+    if (el.id === "start" || el.id === "end") {
+      const summary = root.querySelector("aside.summary");
+      if (summary) summary.outerHTML = shiftSummary(shift());
+    } else render();
     saveDraftProgress();
   }
   if (el.hasAttribute("data-reason")) reason = el.value;
   if (el.id === "filter-employee") filterEmployee = el.value;
   if (el.id === "filter-date") filterDate = el.value;
-  if (el.id === "expense-month") { expenseMonth = el.value; editingDailySalesDate = ""; }
+  if (el.id === "expense-month") selectMonth(el.value);
+  if (el.id === "supplier-filter") filterSupplier(el.value);
+  if (el.id === "trend-metric") {
+    trend = el.value as Trend;
+    const node = root.querySelector(".trends");
+    if (node) node.outerHTML = trends(report(), trend);
+    document.getElementById("trend-metric")?.focus({ preventScroll: true });
+  }
   if (el.id === "schedule-week") {
     scheduleWeek = weekStartFor(el.value);
     void run(async () => {
@@ -926,7 +946,7 @@ root.addEventListener("change", (event) => {
     });
     return;
   }
-  if (["filter-employee", "filter-date", "expense-month"].includes(el.id)) render();
+  if (["filter-employee", "filter-date"].includes(el.id)) render();
 });
 
 root.addEventListener("submit", (event) => {
@@ -1160,7 +1180,7 @@ root.addEventListener("submit", (event) => {
         const amountCents = salesCents(String(data.get("amount")));
         if (amountCents <= 0) throw new Error("Enter an order total greater than zero.");
         await store.saveExpense({ id: crypto.randomUUID(), companyId, companyName: company.name, date: expenseDate, amountCents, costType, createdAt: Date.now(), createdBy: store.uid() });
-        expenses = await store.getExpenses(); expenseMonth = expenseDate.slice(0, 7);
+        expenses = await store.getExpenses(); expenseMonth = expenseDate.slice(0, 7); supplierFilter = "";
         message = costType === "food" ? "Food cost saved." : "Operating expense saved."; success = true; break;
       }
     }
@@ -1170,11 +1190,36 @@ root.addEventListener("submit", (event) => {
 });
 
 root.addEventListener("click", (event) => {
-  const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-action]");
-  if (!button) return;
+  const target = event.target as HTMLElement;
+  const menu = target.closest<HTMLButtonElement>("#menu");
+  if (menu) {
+    menu.setAttribute("aria-expanded", String(menu.getAttribute("aria-expanded") !== "true"));
+    return;
+  }
+  const button = target.closest<HTMLButtonElement>("button[data-action]");
+  if (!button || busy) return;
+  if (view === "expenses" && admin) {
+    switch (button.dataset.action) {
+      case "expense-tab":
+        expenseTab = button.dataset.tab as ExpenseTab;
+        supplierFilter = ""; message = "";
+        render();
+        root.querySelector<HTMLButtonElement>(".expense-tabs .active")?.focus({ preventScroll: true });
+        if (!button.closest(".expense-tabs")) window.scrollTo(0, 0);
+        return;
+      case "supplier-detail": filterSupplier(button.dataset.supplier || ""); return;
+      case "move-month":
+        selectMonth(monthOffset(expenseMonth, Number(button.dataset.offset)));
+        root.querySelector<HTMLButtonElement>(`[data-action="move-month"][data-offset="${button.dataset.offset}"]`)?.focus();
+        return;
+      case "report-month":
+        selectMonth(button.dataset.month!);
+        window.scrollTo(0, 0);
+        return;
+    }
+  }
   void run(async () => {
     switch (button.dataset.action) {
-      case "expense-tab": expenseTab = button.dataset.tab as ExpenseTab; break;
       case "inventory-tab": inventoryTab = button.dataset.tab as "items" | "shopping"; editingInventoryId = ""; break;
       case "inventory-filter": inventoryTagFilter = button.dataset.id || "all"; editingInventoryId = ""; break;
       case "shopping-filter": shoppingTagFilter = button.dataset.id || "all"; break;
@@ -1305,6 +1350,7 @@ root.addEventListener("click", (event) => {
         pending = null; break;
       }
       case "save": {
+        button.textContent = "Saving…";
         confirmed = { deliveries: true, tips: true, onlineTips: true, cashDeliveries: true };
         const s = shift(); validateShift(s);
         const shiftDay = localInput(s.start).slice(0, 10);
